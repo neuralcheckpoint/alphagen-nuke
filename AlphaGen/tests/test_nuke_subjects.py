@@ -124,3 +124,69 @@ def test_compute_sends_effective_preset_to_engine(plugin, monkeypatch, profile, 
     command = plugin.aitools_nuke.EngineJob.call_args.args[1]
     assert command[command.index("--resolution") + 1] == resolution
     assert ("--low-vram" in command) is small
+
+
+def test_best_preset_and_v2_flags_reach_engine(plugin, monkeypatch):
+    node = MagicMock()
+    node.name.return_value = "AlphaGen1"
+    node.node.return_value = None
+    knobs = {name: MagicMock() for name in (
+        "quality_profile", "seam_mode", "focus_subject", "clean_edges", "seed",
+    )}
+    knobs["quality_profile"].getValue.return_value = 3  # Best (768 Dev)
+    knobs["seam_mode"].getValue.return_value = 1  # pinned
+    knobs["focus_subject"].value.return_value = True
+    knobs["clean_edges"].value.return_value = True
+    knobs["seed"].value.return_value = 42
+    node.knobs.return_value = knobs
+    node.__getitem__.side_effect = knobs.__getitem__
+    monkeypatch.setattr(plugin, "_range_and_subjects", lambda _node: (1001, 1010, []))
+    monkeypatch.setattr(plugin, "_has_people_map", lambda _node: False)
+    monkeypatch.setattr(plugin, "_engine", lambda _node: "/python")
+    monkeypatch.setattr(plugin, "_source_pattern", lambda *_args: ("plate.####.exr", False))
+    plugin.aitools_nuke.cache_pattern.return_value = "/tmp/alpha.####.exr"
+    plugin.compute(node)
+    command = plugin.aitools_nuke.EngineJob.call_args.args[1]
+    assert plugin.QUALITY_PROFILES[:3] == ["Manual", "Economy (544)", "Quality (768)"]
+    assert plugin.QUALITY_PROFILES[3] == "Best (768 Dev)"
+    assert command[command.index("--resolution") + 1] == "768"
+    assert command[command.index("--model-variant") + 1] == "dev"
+    assert command[command.index("--seam-mode") + 1] == "pinned"
+    assert "--focus-subject" in command
+    assert "--clean-edges" in command
+    assert "--low-vram" not in command
+
+
+def test_legacy_node_without_v2_knobs_defaults_safely(plugin):
+    node = MagicMock()
+    knobs = {"resolution": MagicMock(), "low_vram": MagicMock()}
+    knobs["resolution"].getValue.return_value = 0
+    knobs["low_vram"].value.return_value = False
+    node.knobs.return_value = knobs
+    node.__getitem__.side_effect = knobs.__getitem__
+    assert plugin.processing_settings(node) == (544, False)
+    assert plugin.model_settings(node) == ("distilled", "overlap")
+
+
+def test_build_internals_adds_clean_edge_copy_node(plugin):
+    group = MagicMock()
+    group.name.return_value = "AlphaGen1"
+    created = {}
+
+    def make_copy(**kwargs):
+        knobs = {}
+        mock = MagicMock()
+        mock.__getitem__.side_effect = lambda key: knobs.setdefault(key, MagicMock())
+        created[kwargs["name"]] = knobs
+        return mock
+
+    plugin.nuke.nodes.Copy.side_effect = make_copy
+    plugin._build_internals(group)
+    assert "CopyFG" in created
+    created["CopyFG"]["from0"].setValue.assert_called_with("fg.red")
+    created["CopyFG"]["to0"].setValue.assert_called_with("rgba.red")
+    created["CopyFG"]["from1"].setValue.assert_called_with("fg.green")
+    created["CopyFG"]["to1"].setValue.assert_called_with("rgba.green")
+    created["CopyFG"]["from2"].setValue.assert_called_with("fg.blue")
+    created["CopyFG"]["to2"].setValue.assert_called_with("rgba.blue")
+    created["CopyFG"]["disable"].setExpression.assert_called_with("!parent.clean_edges || parent.output != 0")

@@ -29,9 +29,25 @@ def main(argv=None):
         help="force small VAE decode tiles on constrained GPUs; automatic on physical devices up to 8 GB",
     )
     parser.add_argument(
+        "--model-variant", choices=pipeline.MODEL_VARIANTS, default="distilled",
+        help=tr("LTX-2.5 transformer variant: distilled (8 steps, default) or dev (15 steps)"),
+    )
+    parser.add_argument(
+        "--seam-mode", choices=pipeline.SEAM_MODES, default="overlap",
+        help=tr("chunk boundary mode: overlap (121f blended) or pinned (81f first-frame pinned)"),
+    )
+    parser.add_argument(
+        "--focus-subject", action="store_true",
+        help=tr("crop LTX processing to the selected subject bounding box for higher effective resolution"),
+    )
+    parser.add_argument(
+        "--clean-edges", action="store_true",
+        help=tr("write clean foreground edge colour (fg.red/green/blue) alongside the alpha"),
+    )
+    parser.add_argument(
         "--subject", dest="subject_args", action="append", nargs=3,
         metavar=("FRAME", "X", "Y"),
-        help=tr("Seed SAM 2.1 with a subject point in plate pixels; repeat for more subjects."),
+        help=tr("Seed SAM 3.1 with a subject point in plate pixels; repeat for more subjects."),
     )
     parser.add_argument(
         "--subjects-json",
@@ -104,6 +120,8 @@ def main(argv=None):
             fps=args.fps, resolution=args.resolution, seed=args.seed,
             layer=args.layer, force=args.force, progress=report,
             subjects=subjects or None, low_vram=args.low_vram, id_map=id_map,
+            model_variant=args.model_variant, seam_mode=args.seam_mode,
+            focus_subject=args.focus_subject, clean_edges=args.clean_edges,
         )
 
     return run_cli(

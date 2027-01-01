@@ -3,3 +3,4 @@ OpenImageIO
 av
 Pillow
 websocket-client
+scipy

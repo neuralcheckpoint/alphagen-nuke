@@ -1,8 +1,7 @@
 .venv/
+AlphaGen/.venv/
 __pycache__/
 .pytest_cache/
 ComfyUI/
-RotoTrack/.venv/
-RotoTrack/models/
 medratools.json
 *.partial.exr

@@ -8,6 +8,7 @@ starting the engine, the background job and its progress task, rendering
 the Group's inputs for the engine, and the cache's paths and Read.
 """
 
+import contextlib
 import json
 import os
 import queue
@@ -42,6 +43,35 @@ def engine_python(project_root, env_var):
     if sys.platform.startswith("win"):
         return os.path.join(project_root, ".venv", "Scripts", "python.exe")
     return os.path.join(project_root, ".venv", "bin", "python")
+
+
+_dll_directory_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def engine_dll_search():
+    """Start engines inside this block so they don't inherit Nuke's DLL directory.
+
+    On Windows Nuke calls SetDllDirectory on its install folder, and child
+    processes inherit it: an engine's torch then loads Nuke's older
+    msvcp140.dll and fails with WinError 1114 on c10.dll. Nuke doesn't need
+    the setting for its own lookups (the folder is its executable's), so it
+    is cleared while the engine starts and put back afterwards.
+    """
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32")
+    with _dll_directory_lock:
+        saved = ctypes.create_unicode_buffer(32768)
+        length = kernel32.GetDllDirectoryW(len(saved), saved)
+        kernel32.SetDllDirectoryW(None)
+        try:
+            yield
+        finally:
+            if length:
+                kernel32.SetDllDirectoryW(saved.value)
 
 
 def engine_env():
@@ -119,6 +149,45 @@ def add_cache_read(name="Cache"):
     return cache
 
 
+def release_reads(node):
+    """Close the files the node's Reads hold, so the engine can overwrite them; return what to restore.
+
+    On Windows an EXR a Read has open can't be replaced (WinError 5 on
+    os.replace), and neither reload nor clearing the caches closes it: only
+    re-evaluating the Read with an empty file does. Elsewhere this is a no-op.
+    """
+    if os.name != "nt" or not hasattr(node, "nodes"):  # only a Group has Reads inside
+        return {}
+    saved = {}
+    for read in node.nodes():
+        if read.Class() == "Read":
+            script = read["file"].toScript()
+            if not script:
+                continue
+            saved[read.name()] = script
+            # Nuke keeps one open file per frame it evaluated (a FrameHold on
+            # the reference frame holds that one), so every frame is re-evaluated.
+            first, last = int(read["first"].value()), int(read["last"].value())
+            read["file"].setValue("")
+            for frame in sorted(set(range(first, last + 1)) | {nuke.frame()}):
+                try:
+                    read.sample("rgba.red", 0, 0, frame=frame)
+                except Exception:  # an empty Read may refuse to sample; the file is closed either way
+                    pass
+    return saved
+
+
+def restore_reads(node, saved):
+    """Undo release_reads: give the Reads their file (expressions included) back."""
+    if not saved:
+        return
+    for name, script in saved.items():
+        read = node.node(name)
+        if read is not None:
+            read["file"].fromScript(script)
+            read["reload"].execute()
+
+
 def reload_cache(node, name="Cache"):
     with node:
         cache = nuke.toNode(name)
@@ -129,12 +198,18 @@ def reload_cache(node, name="Cache"):
 # ------------------------------------------------------------------ inputs
 
 
-def direct_read(node, input_index=0):
+def direct_read(node, input_index=0, pixels=False):
     """The file pattern of a Read feeding the input straight, if the engine can read it as is.
 
     Not with the node's source_mode on "Render input", a Read with a frame
     offset or a script in proxy mode (Nuke shows other pixels than the
     files), or a movie file.
+
+    ``pixels``: the engine's output replaces the plate (a denoise), so the
+    file must hold the values Nuke shows: an EXR read raw or in the working
+    space. A JPG or log DPX read straight comes back in its encoded values,
+    which the raw cache Read shows as linear (0.27 where the plate shows
+    0.06); those go through a render to linear EXR instead.
     """
     if node["source_mode"].value() != "Auto":
         return None
@@ -148,7 +223,22 @@ def direct_read(node, input_index=0):
     pattern = nuke.filename(source)
     if not pattern or pattern.lower().endswith(MOVIE_EXTENSIONS):
         return None
+    if pixels and not _shows_file_values(source, pattern):
+        return None
     return pattern
+
+
+def _shows_file_values(read, pattern):
+    """Whether the Read passes the file's values on unchanged (no colorspace conversion)."""
+    if read["raw"].value():
+        return True
+    if not pattern.lower().endswith(".exr"):
+        return False
+    colorspace = read["colorspace"].value()
+    root = nuke.root()
+    working = root["workingSpaceLUT"].value() if "workingSpaceLUT" in root.knobs() else None
+    # "default (...)" on an EXR is the scene-linear role, the working space.
+    return colorspace.startswith("default") or colorspace == working
 
 
 class Cancelled(Exception):
@@ -288,13 +378,23 @@ def terminate_tree(process, timeout=5.0):
     """
     if process is None or process.poll() is not None:
         return
-    if os.name != "nt":
+    if os.name == "nt":
+        # Windows has no process groups to signal and terminate() only stops
+        # the engine itself, leaving its workers on the GPU: taskkill /T takes
+        # the whole tree (it is a hard stop either way on Windows).
+        try:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=timeout, creationflags=0x08000000)  # CREATE_NO_WINDOW
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if process.poll() is None:
+            process.terminate()
+    else:
         try:
             os.killpg(os.getpgid(process.pid), signal.SIGTERM)
         except OSError:
             process.terminate()
-    else:
-        process.terminate()
     try:
         process.wait(timeout=timeout)
         return
@@ -343,6 +443,7 @@ class EngineJob(threading.Thread):
 
     def start_on(self, node, wait=False):
         running[self.node_name] = self
+        self.released = release_reads(node)
         node["status"].setValue(tr("starting engine..."))
         self.start()
         if wait:
@@ -355,17 +456,18 @@ class EngineJob(threading.Thread):
         process = None
         lines = queue.Queue()
         try:
-            process = subprocess.Popen(
-                self.command,
-                cwd=self.cwd,
-                env=engine_env(),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                universal_newlines=True,
-                # Its own session, so a stuck engine and whatever it spawned
-                # (CUDA workers, helpers) can be stopped as one group.
-                start_new_session=(os.name != "nt"),
-            )
+            with engine_dll_search():
+                process = subprocess.Popen(
+                    self.command,
+                    cwd=self.cwd,
+                    env=engine_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    universal_newlines=True,
+                    # Its own session, so a stuck engine and whatever it spawned
+                    # (CUDA workers, helpers) can be stopped as one group.
+                    start_new_session=(os.name != "nt"),
+                )
             # The pipe is drained on a thread: reading it inline would only
             # notice Cancel when the engine happened to print a line, and a
             # silent engine (loading weights, hung on CUDA) never did.
@@ -461,6 +563,7 @@ class EngineJob(threading.Thread):
         node = nuke.toNode(self.node_name)
         if node is None:
             return
+        restore_reads(node, getattr(self, "released", None))
         if self.error:
             node["status"].setValue(tr("cancelled") if self.error == "cancelled" else tr("failed: {}", self.error))
             if self.error != "cancelled":

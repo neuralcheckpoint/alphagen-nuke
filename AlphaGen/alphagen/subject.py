@@ -1,21 +1,25 @@
-"""SAM 2.1 subject prompts and isolated RotoTrack subprocess support."""
+"""SAM 3.1 subject prompts and the person map, through ComfyUI's SAM 3.1 port.
 
-import argparse
+The model runs in ComfyUI's Python (alphagen/sam3.py); this side reads the plate,
+hands it over squeezed to the model's square input, and writes the answer back
+as EXRs at plate size.
+"""
+
 import json
 import math
 import os
 import subprocess
-import sys
-import traceback
+import tempfile
 
+from . import sam3
 
 ALPHAGEN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOLS_ROOT = os.path.dirname(ALPHAGEN_ROOT)
-ROTOTRACK_ROOT = os.path.join(TOOLS_ROOT, "RotoTrack")
-AITTOOLS_ROOT = os.path.join(TOOLS_ROOT, "aitools")
 SUBJECT_LAYER = "subject.alpha"
 ID_LAYER = "subjects.id"  # analysis map: 0 = nobody, n = detected person n
-SOFTWARE = "Alpha Gen subject selection (SAM 2.1)"
+OTHERS_LAYER = "subject.others"  # people and excluded areas left out of the pick
+SOFTWARE = "Alpha Gen subject selection (SAM 3.1)"
+SAM3_FILES = ("comfy/ldm/sam3/detector.py", "comfy/ldm/sam3/tracker.py", "comfy/ldm/sam3/sam.py",
+              "comfy/text_encoders/sam3_clip.py")
 
 
 def normalize_subjects(subjects, first, last, width, height):
@@ -85,64 +89,41 @@ def prompt_groups(subjects):
     return sorted(groups.items(), key=lambda item: (item[0][1], item[0][0]))
 
 
-def runtime():
-    """Return the dedicated RotoTrack interpreter and an installed SAM size."""
-    interpreter = os.path.join(ROTOTRACK_ROOT, ".venv",
-                               "Scripts" if os.name == "nt" else "bin",
-                               "python.exe" if os.name == "nt" else "python")
-    if not os.path.isfile(interpreter):
-        raise RuntimeError("RotoTrack Python environment not found: {}".format(interpreter))
-
-    models = os.path.join(ROTOTRACK_ROOT, "models")
-    for size, checkpoint in (
-        ("base", "sam2.1_hiera_base_plus.pt"),
-        ("large", "sam2.1_hiera_large.pt"),
-    ):
-        if os.path.isfile(os.path.join(models, checkpoint)):
-            return interpreter, size
-    raise RuntimeError("No SAM 2.1 checkpoint is installed in {}".format(models))
+def comfy_python(comfy_root):
+    """ComfyUI's own Python interpreter, or None."""
+    candidates = [os.environ.get("ALPHAGEN_COMFY_PYTHON"),
+                  os.path.join(comfy_root, ".venv", "bin", "python"),
+                  os.path.join(comfy_root, ".venv", "Scripts", "python.exe"),
+                  os.path.join(comfy_root, "venv", "bin", "python"),
+                  os.path.join(comfy_root, "venv", "Scripts", "python.exe"),
+                  # Windows portable build: python_embeded beside the ComfyUI folder
+                  os.path.join(os.path.dirname(os.path.abspath(comfy_root)), "python_embeded", "python.exe")]
+    return next((path for path in candidates if path and os.path.isfile(path)), None)
 
 
-def cache_fingerprint():
-    """Record the SAM checkpoint, worker, and vendored implementation in Alpha Gen's cache."""
-    interpreter, size = runtime()
-    version_script = """
-import importlib.metadata as metadata
-import json
-import sys
+def runtime(comfy_root):
+    """ComfyUI's Python, once ComfyUI has its SAM 3.1 port and the checkpoint."""
+    interpreter = comfy_python(comfy_root)
+    if interpreter is None:
+        raise RuntimeError("ComfyUI's Python environment not found next to {}".format(comfy_root))
+    if not os.path.isfile(os.path.join(comfy_root, SAM3_FILES[1])):
+        raise RuntimeError("This ComfyUI has no SAM 3.1 support; update ComfyUI")
+    if not os.path.isfile(os.path.join(comfy_root, sam3.CHECKPOINT)):
+        raise RuntimeError("SAM 3.1 checkpoint not found: {} (download it with: medratools sam)".format(
+            os.path.join(comfy_root, sam3.CHECKPOINT)))
+    return interpreter
 
-names = ('torch', 'torchvision', 'numpy', 'hydra-core', 'iopath', 'OpenImageIO', 'Pillow', 'tqdm', 'scipy')
-packages = {}
-for name in names:
-    try:
-        packages[name] = metadata.version(name)
-    except metadata.PackageNotFoundError:
-        packages[name] = None
-print(json.dumps({'python': sys.version.split()[0], 'packages': packages}, sort_keys=True))
-"""
+
+def cache_fingerprint(comfy_root):
+    """Record the SAM 3.1 checkpoint, ComfyUI's port of it, the worker and its Python in Alpha Gen's cache."""
+    interpreter = runtime(comfy_root)
     versions = subprocess.run(
-        [interpreter, "-c", version_script],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=15,
+        [interpreter, "-c", "import sys,json,torch;print(json.dumps({'python': sys.version.split()[0], "
+                            "'torch': torch.__version__}))"],
+        check=True, capture_output=True, text=True, timeout=60,
     )
-    checkpoint = "sam2.1_hiera_base_plus.pt" if size == "base" else "sam2.1_hiera_large.pt"
-    paths = [
-        interpreter,
-        os.path.join(ROTOTRACK_ROOT, "models", checkpoint),
-        os.path.join(ROTOTRACK_ROOT, "rototrack", "model.py"),
-        os.path.join(ROTOTRACK_ROOT, "requirements.txt"),
-        os.path.join(ROTOTRACK_ROOT, "setup.sh"),
-        __file__,
-        os.path.join(os.path.dirname(__file__), "person.py"),
-    ]
-    vendor = os.path.join(ROTOTRACK_ROOT, "vendor", "sam2", "sam2")
-    for directory, _subdirs, files in os.walk(vendor):
-        for name in files:
-            if name.endswith((".py", ".yaml", ".yml")):
-                paths.append(os.path.join(directory, name))
-
+    paths = [os.path.join(comfy_root, name) for name in SAM3_FILES + (sam3.CHECKPOINT,)]
+    paths += [interpreter, __file__, sam3.__file__]
     stamps = []
     for path in sorted(set(paths)):
         try:
@@ -150,54 +131,39 @@ print(json.dumps({'python': sys.version.split()[0], 'packages': packages}, sort_
             stamp = [info.st_size, info.st_mtime_ns]
         except OSError:
             stamp = None
-        stamps.append([os.path.relpath(path, ROTOTRACK_ROOT), stamp])
-    return {"size": size, "files": stamps, "environment": json.loads(versions.stdout)}
+        stamps.append([os.path.basename(path), stamp])
+    return {"model": "sam3.1", "files": stamps, "environment": json.loads(versions.stdout.strip().splitlines()[-1])}
 
 
-def run_tracker(input_pattern, first, last, output_pattern, subjects, *, on_poll=None, detector=None, analyze_key=None):
-    """Track all selected people in a child process that owns the SAM model.
+def _square_frames(input_pattern, frames, path):
+    """The plate as display-space uint8, dark frames levelled, squeezed to sam3.SIZE, in an .npy."""
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
 
-    detector: (python, models folder) from person.paths, to grow a click on a
-    person into the whole body; None seeds from the clicks alone.
-    analyze_key: instead of tracking the clicks, track every person detected
-    on this frame into an ID map (ID_LAYER).
-    """
-    interpreter, size = runtime()
-    environment = os.environ.copy()
-    search_path = [ALPHAGEN_ROOT, ROTOTRACK_ROOT, AITTOOLS_ROOT]
-    if environment.get("PYTHONPATH"):
-        search_path.append(environment["PYTHONPATH"])
-    environment["PYTHONPATH"] = os.pathsep.join(search_path)
-    command = [
-        interpreter,
-        "-m",
-        "alphagen.subject",
-        "--worker",
-        "--input",
-        input_pattern,
-        "--first",
-        str(first),
-        "--last",
-        str(last),
-        "--output",
-        output_pattern,
-        "--size",
-        size,
-        "--subjects",
-        json.dumps(subjects, separators=(",", ":")),
-    ]
-    if detector:
-        command += ["--detector", json.dumps(list(detector))]
-    if analyze_key is not None:
-        command += ["--analyze-key", str(analyze_key)]
-    process = subprocess.Popen(
-        command,
-        cwd=ROTOTRACK_ROOT,
-        env=environment,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    from aitools_engine import imageio
+
+    pixels = np.lib.format.open_memmap(path, mode="w+", dtype=np.uint8,
+                                       shape=(len(frames), sam3.SIZE, sam3.SIZE, 3))
+    reference = None
+    for index, frame in enumerate(frames):
+        plate = imageio.read_frame(imageio.frame_path(input_pattern, frame))
+        if reference is None:
+            reference = plate
+        if (plate.width, plate.height) != (reference.width, reference.height):
+            raise ValueError("Source display dimensions changed at frame {}".format(frame))
+        rgb = leveled(imageio.to_display(torch.from_numpy(plate.rgb), plate.is_float).clamp(0, 1))
+        square = F.interpolate(rgb.permute(2, 0, 1)[None], size=(sam3.SIZE, sam3.SIZE),
+                               mode="bilinear", antialias=True, align_corners=False)[0]
+        pixels[index] = (square.permute(1, 2, 0).clamp(0, 1) * 255 + 0.5).byte().numpy()
+    pixels.flush()
+    return reference
+
+
+def _run_worker(interpreter, comfy_root, arguments, on_poll):
+    command = [interpreter, "-c", sam3.BOOTSTRAP, comfy_root, ALPHAGEN_ROOT] + arguments
+    process = subprocess.Popen(command, cwd=comfy_root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, encoding="utf-8", errors="replace")
     try:
         while process.poll() is None:
             if on_poll is not None:
@@ -219,133 +185,134 @@ def run_tracker(input_pattern, first, last, output_pattern, subjects, *, on_poll
                 process.wait()
             process.communicate()
         raise
-
     if process.returncode:
         details = (output or "").strip()[-4000:]
-        raise RuntimeError("SAM 2.1 subject tracking failed{}".format(
+        raise RuntimeError("SAM 3.1 subject tracking failed{}".format(
             ":\n" + details if details else " (exit {})".format(process.returncode)
         ))
-
-def _object_mask(masks):
-    import numpy as np
-    areas = np.count_nonzero(masks, axis=(1, 2))
-    # shortcut: the largest click candidate can merge touching subjects; upgrade to corrective prompts then.
-    if not areas.max():
-        raise ValueError("SAM 2.1 found no subject at the selected point")
-    return masks[int(areas.argmax())]
+    for line in reversed((output or "").splitlines()):
+        if line.startswith("ALPHAGEN_SAM3 "):
+            return json.loads(line[len("ALPHAGEN_SAM3 "):])
+    raise RuntimeError("SAM 3.1 worker returned no result")
 
 
-
-def _seed_mask(predictor, clicks):
-    import numpy as np
-
-    single = sum(label for _x, _y, label in clicks) == 1
-    masks, _scores, _logits = predictor.predict(
-        point_coords=np.asarray([[x, y] for x, y, _label in clicks], dtype=np.float32),
-        point_labels=np.asarray([label for _x, _y, label in clicks], dtype=np.int32),
-        multimask_output=single,
-    )
-    # One include still needs whole-object candidates even when exclusions are present.
-    return (_object_mask(masks) if single else masks[0]) > 0
-
-
-def _person_mask(predictor, clicks, found, mask):
-    from alphagen import person
-
-    body = person.expand(clicks, found, mask)
-    if len(body) == len(clicks):
-        return mask
-    refined = _seed_mask(predictor, body)
-    # The initial mask already uses explicit excludes, but not other people's detected joints.
-    return refined if any(not label for _x, _y, label in body[len(clicks):]) else mask | refined
-
-
-def _worker(input_pattern, first, last, output_pattern, subjects, size, detector=None):
+def _to_plate(square, width, height, nearest):
+    """One sam3.SIZE-square answer back on the plate grid: IDs by nearest pixel, a mask bilinear."""
     import numpy as np
     import torch
+    import torch.nn.functional as F
 
-    from aitools_engine import imageio
-    from rototrack.model import Frames, Tracker
-
-    from alphagen import person
-
-    frame_numbers = list(range(first, last + 1))
-    reference = imageio.read_frame(imageio.frame_path(input_pattern, first))
-    tracker = Tracker(size)
-    from sam2.sam2_image_predictor import SAM2ImagePredictor
-    frames = Frames(input_pattern, frame_numbers, tracker.predictor.image_size, tracker.device)
-    seen = set()
-    autocast = (
-        torch.autocast("cuda", dtype=torch.bfloat16)
-        if tracker.device.type == "cuda"
-        else torch.autocast("cpu", enabled=False)
-    )
-    try:
-        with torch.inference_mode(), autocast:
-            state = tracker.start(frames)
-            seed_predictor = SAM2ImagePredictor(tracker.predictor)
-            image_frame = None
-            for (object_id, key), clicks in prompt_groups(subjects):
-                if key != image_frame:
-                    plate = reference if key == first else imageio.read_frame(imageio.frame_path(input_pattern, key))
-                    rgb = imageio.to_display(torch.from_numpy(plate.rgb), plate.is_float).clamp(0, 1)
-                    rgb = (rgb.numpy() * 255).astype(np.uint8)
-                    seed_predictor.set_image(rgb)
-                    image_frame, found = key, None
-                mask = _seed_mask(seed_predictor, clicks)
-                if detector:
-                    if found is None:
-                        try:
-                            found = person.people(rgb, *detector)
-                        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
-                            print("Person detection unavailable, using the clicks alone: {}".format(exc), flush=True)
-                            found = detector = []
-                    mask = _person_mask(seed_predictor, clicks, found, mask)
-                tracker.predictor.add_new_mask(state, frame_idx=key - first, obj_id=object_id, mask=mask)
-            del seed_predictor
-
-            for reverse in (False, True):
-                for index, _object_ids, logits in tracker.predictor.propagate_in_video(
-                    state, reverse=reverse
-                ):
-                    index = int(index)
-                    if index in seen:
-                        continue
-                    union = torch.sigmoid(logits.float()).amax(dim=0)[0].cpu().numpy()
-                    frame_number = frame_numbers[index]
-                    imageio.write_channels(
-                        imageio.frame_path(output_pattern, frame_number),
-                        reference,
-                        {SUBJECT_LAYER: union},
-                        SOFTWARE,
-                    )
-                    seen.add(index)
-    finally:
-        frames.close()
-
-    missing = sorted(set(range(len(frame_numbers))) - seen)
-    if missing:
-        raise RuntimeError("SAM 2.1 did not return {} frames (first missing index {})".format(
-            len(missing), missing[0]
-        ))
+    if nearest:
+        rows = (np.arange(height) * sam3.SIZE // height)[:, None]
+        columns = (np.arange(width) * sam3.SIZE // width)[None, :]
+        return square[rows, columns]
+    tensor = torch.from_numpy(np.asarray(square, dtype=np.float32))[None, None]
+    return F.interpolate(tensor, size=(height, width), mode="bilinear", align_corners=False)[0, 0].numpy()
 
 
-def _detected_mask(predictor, target):
+def run_tracker(input_pattern, first, last, output_pattern, subjects, *, comfy_root, on_poll=None, analyze_key=None,
+                others=False, detect=True):
+    """Track the clicked subjects into SUBJECT_LAYER, or with ``analyze_key`` everyone the
+    detector finds into an ID map (ID_LAYER) with analysis.json beside it.
+
+    ``others`` also writes OTHERS_LAYER: the exclude clicks' areas and, with ``detect``,
+    every person the detector finds outside the pick."""
     import numpy as np
 
-    masks, _scores, _logits = predictor.predict(
-        box=np.asarray(target["box"], dtype=np.float32), multimask_output=False,
-    )
-    mask = masks[0] > 0
-    if target["joints"]:
-        x, y = target["joints"][0]
-        head = _seed_mask(predictor, [(x, y, 1)])
-        left, top, right, bottom = target["box"]
-        rows, columns = np.ogrid[:mask.shape[0], :mask.shape[1]]
-        # Limit the extra candidate to the head area, not another body or a distant prop.
-        head &= (columns >= left) & (columns <= right) & (rows >= top) & (rows < top + (bottom - top) / 3)
-        mask |= head
-    return mask
+    from aitools_engine import imageio
+
+    interpreter = runtime(comfy_root)
+    frames = list(range(first, last + 1))
+    with tempfile.TemporaryDirectory(prefix="alphagen-sam3-") as directory:
+        frames_path = os.path.join(directory, "frames.npy")
+        result_path = os.path.join(directory, "result.npy")
+        reference = _square_frames(input_pattern, frames, frames_path)
+        if analyze_key is None:
+            scale_x, scale_y = sam3.SIZE / reference.width, sam3.SIZE / reference.height
+            job = {"mode": "clicks", "seeds": [
+                [object_id, frame - first, [[x * scale_x, y * scale_y, label] for x, y, label in clicks]]
+                for (object_id, frame), clicks in prompt_groups(subjects)]}
+            if others:
+                job.update(others=True, detect=bool(detect))
+        else:
+            job = {"mode": "people"}
+        info = _run_worker(interpreter, comfy_root, ["--comfy", comfy_root, "--frames", frames_path,
+                                                     "--job", json.dumps(job, separators=(",", ":")),
+                                                     "--output", result_path], on_poll)
+        result = np.load(result_path)
+
+    if analyze_key is None:
+        for index, frame in enumerate(frames):
+            channels = {SUBJECT_LAYER: _to_plate(result[index] == 1, reference.width, reference.height, nearest=False)}
+            if others:
+                channels[OTHERS_LAYER] = _to_plate(result[index] == 2, reference.width, reference.height, nearest=False)
+            imageio.write_channels(imageio.frame_path(output_pattern, frame), reference, channels, SOFTWARE)
+        return
+
+    # SAM drops or swaps a person for single frames; settle those before anyone picks from the map.
+    # The cleanup runs on SAM's own grid: plate size adds no detail to it, only time.
+    ids = [_fill_person_holes(_clean_ids(square.copy())) for square in result]
+    for index, frame in enumerate(frames):
+        window = [ids[i] if 0 <= i < len(ids) else None for i in range(index - 2, index + 3)]
+        steady = steady_ids(window) if 0 < index < len(ids) - 1 else ids[index]
+        steady = _to_plate(steady, reference.width, reference.height, nearest=True)
+        imageio.write_channels(imageio.frame_path(output_pattern, frame), reference,
+                               {ID_LAYER: steady.astype(np.float32)}, SOFTWARE)
+    with open(os.path.join(os.path.dirname(os.path.abspath(output_pattern)), "analysis.json"), "w") as handle:
+        json.dump({"first": first, "last": last, "key": analyze_key, "people": info["people"],
+                   "seeds": [[number, first + index] for number, index in enumerate(info["first_seen"], 1)]},
+                  handle)
+
+
+def leveled(rgb):
+    """Brighten a dark frame (strobe, night) before SAM sees it: in the dark it merges
+    people. A gain only, from the 99th percentile, at most LEVEL_GAIN."""
+    import torch
+
+    peak = float(torch.quantile(rgb.flatten()[::max(1, rgb.numel() // 1000000)].float(), 0.99))
+    return (rgb * min(LEVEL_GAIN, max(1.0, LEVEL_PEAK / max(peak, 1e-6)))).clamp(0.0, 1.0)
+
+
+def steady_ids(window):
+    """The id map of the middle frame of ``window`` (five frames, None past the range end).
+
+    Where the frames on both sides of a one- or two-frame gap agree on a person, a
+    different id inside the gap is a tracking blip. Pixels only the gap covers stay:
+    that is fast motion.
+    """
+    before2, before, current, after, after2 = window
+    result = current.copy()
+    for left, right in ((before, after), (before, after2), (before2, after)):
+        if left is not None and right is not None:
+            agree = (left == right) & (left > 0) & (result == current)
+            result[agree] = left[agree]
+    return result
+
+
+def _clean_ids(ids):
+    """Drop the specks and slivers SAM scatters over a neighbour where two people overlap;
+    ids is edited in place. The freed pixels go to whoever surrounds them in _fill_person_holes."""
+    import numpy as np
+    from scipy import ndimage
+
+    radius = max(1, round(SPECK_SIZE * ids.shape[0]))
+    disk = np.hypot(*np.ogrid[-radius:radius + 1, -radius:radius + 1]) <= radius
+    labels = ids.astype(np.int32)
+    for number, box in enumerate(ndimage.find_objects(labels), 1):
+        if box is None:
+            continue
+        # Each person only within its own box (plus the opening's reach): a crowd of small people is cheap.
+        box = tuple(slice(max(0, axis.start - radius - 1), axis.stop + radius + 1) for axis in box)
+        person = labels[box] == number
+        solid = ndimage.binary_opening(person, structure=disk)
+        parts, count = ndimage.label(solid)
+        sizes = ndimage.sum(solid, parts, range(1, count + 1))
+        small = np.flatnonzero(sizes < SPECK_AREA * ids.size) + 1
+        solid[np.isin(parts, small)] = False
+        # The opening also trims real fingers and hair; keep what still joins the solid body.
+        keep = ndimage.binary_propagation(solid, mask=person)
+        ids[box][person & ~keep] = 0
+    return ids
 
 
 def _fill_person_holes(ids):
@@ -353,100 +320,16 @@ def _fill_person_holes(ids):
     import numpy as np
     from scipy.ndimage import binary_fill_holes
 
-    for number in np.unique(ids[ids > 0]):
-        ids[binary_fill_holes(ids == number) & (ids == 0)] = number
+    from scipy.ndimage import find_objects
+
+    for number, box in enumerate(find_objects(ids.astype(np.int32)), 1):
+        if box is not None:
+            region = ids[box]
+            region[binary_fill_holes(region == number) & (region == 0)] = number
     return ids
 
 
-def _analyze(input_pattern, first, last, output_pattern, key, size, detector):
-    """Track everyone the detector finds on frame ``key`` into an ID map, one number per person."""
-    import numpy as np
-    import torch
-
-    from aitools_engine import imageio
-    from rototrack.model import Frames, Tracker
-
-    from alphagen import person
-
-    if not detector:
-        raise RuntimeError("Person detection needs ComfyUI's YOLOv10 and ViTPose models")
-    frame_numbers = list(range(first, last + 1))
-    plate = imageio.read_frame(imageio.frame_path(input_pattern, key))
-    rgb = imageio.to_display(torch.from_numpy(plate.rgb), plate.is_float).clamp(0, 1)
-    rgb = (rgb.numpy() * 255).astype(np.uint8)
-    # shortcut: people are detected on one frame only; someone who enters later needs a point (SAM click).
-    found = [found for found in person.people(rgb, *detector) if found["joints"]]
-    if not found:
-        raise RuntimeError("No person found on frame {}; try another frame or use points".format(key))
-
-    tracker = Tracker(size)
-    from sam2.sam2_image_predictor import SAM2ImagePredictor
-    frames = Frames(input_pattern, frame_numbers, tracker.predictor.image_size, tracker.device)
-    seen = set()
-    autocast = (
-        torch.autocast("cuda", dtype=torch.bfloat16)
-        if tracker.device.type == "cuda"
-        else torch.autocast("cpu", enabled=False)
-    )
-    try:
-        with torch.inference_mode(), autocast:
-            state = tracker.start(frames)
-            seed_predictor = SAM2ImagePredictor(tracker.predictor)
-            seed_predictor.set_image(rgb)
-            for object_id, target in enumerate(found, 1):
-                mask = _detected_mask(seed_predictor, target)
-                tracker.predictor.add_new_mask(state, frame_idx=key - first, obj_id=object_id, mask=mask)
-            del seed_predictor
-
-            for reverse in (False, True):
-                for index, object_ids, logits in tracker.predictor.propagate_in_video(state, reverse=reverse):
-                    index = int(index)
-                    if index in seen:
-                        continue
-                    probabilities = torch.sigmoid(logits.float())[:, 0].cpu().numpy()
-                    ids = np.asarray(list(object_ids), dtype=np.float32)[probabilities.argmax(axis=0)]
-                    ids[probabilities.max(axis=0) < 0.5] = 0.0
-                    _fill_person_holes(ids)
-                    imageio.write_channels(
-                        imageio.frame_path(output_pattern, frame_numbers[index]), plate, {ID_LAYER: ids}, SOFTWARE,
-                    )
-                    seen.add(index)
-    finally:
-        frames.close()
-
-    if len(seen) != len(frame_numbers):
-        raise RuntimeError("SAM 2.1 did not return every frame of the analysis")
-    with open(os.path.join(os.path.dirname(os.path.abspath(output_pattern)), "analysis.json"), "w") as handle:
-        json.dump({"first": first, "last": last, "key": key, "people": len(found)}, handle)
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(prog="alphagen.subject")
-    parser.add_argument("--worker", action="store_true")
-    parser.add_argument("--input")
-    parser.add_argument("--first", type=int)
-    parser.add_argument("--last", type=int)
-    parser.add_argument("--output")
-    parser.add_argument("--size", choices=("base", "large"), default="base")
-    parser.add_argument("--subjects", default="[]")
-    parser.add_argument("--detector", default="null")
-    parser.add_argument("--analyze-key", type=int)
-    args = parser.parse_args(argv)
-    if not args.worker:
-        parser.error("this module is an internal SAM worker")
-    try:
-        if args.analyze_key is not None:
-            _analyze(args.input, args.first, args.last, args.output, args.analyze_key, args.size,
-                     json.loads(args.detector))
-            return 0
-        subjects = json.loads(args.subjects)
-        _worker(args.input, args.first, args.last, args.output, subjects, args.size,
-                json.loads(args.detector))
-    except Exception:
-        traceback.print_exc()
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+LEVEL_PEAK = 0.9  # a dark frame is brightened until its 99th percentile reaches this
+LEVEL_GAIN = 4.0
+SPECK_SIZE = 0.004  # opening radius, as a fraction of image height
+SPECK_AREA = 0.0005  # smaller solid islands of a person are specks, as a fraction of the image

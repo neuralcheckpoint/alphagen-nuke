@@ -14,7 +14,8 @@ from alphagen import backend  # noqa: E402
 
 
 @pytest.fixture
-def config():
+def config(monkeypatch):
+    monkeypatch.setattr(backend, "WINDOWS", False)  # comfy-cli; Windows has its own tests below
     return {"root": "/comfy", "host": "127.0.0.1", "port": 8191}
 
 
@@ -64,3 +65,57 @@ def test_status_rejects_http_error_instead_of_calling_it_offline(monkeypatch, co
     monkeypatch.setattr(backend.pipeline, "_request", request)
     with pytest.raises(RuntimeError, match="unexpected HTTP"):
         backend.online(config)
+
+
+def test_windows_start_runs_comfyui_python_detached_with_a_log(monkeypatch, config, tmp_path):
+    monkeypatch.setattr(backend, "WINDOWS", True)
+    config["root"] = str(tmp_path)
+    monkeypatch.setattr(backend, "online", MagicMock(side_effect=[False, False, True]))
+    monkeypatch.setattr(backend.subject, "comfy_python", lambda _root: "python_embeded/python.exe")
+    monkeypatch.setattr(backend.time, "sleep", lambda _seconds: None)
+    for name in ("CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW", "CREATE_BREAKAWAY_FROM_JOB"):
+        monkeypatch.setattr(backend.subprocess, name, 1, raising=False)
+    popen = MagicMock(return_value=SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr(backend.subprocess, "Popen", popen)
+
+    assert backend.control("start", config=config) == 0
+    command, options = popen.call_args.args[0], popen.call_args.kwargs
+    assert command[:2] == ["python_embeded/python.exe", "main.py"] and "8191" in command
+    assert options["cwd"] == str(tmp_path) and options["stdin"] == backend.subprocess.DEVNULL
+    assert options["stdout"] is not backend.subprocess.PIPE  # never Nuke's pipe
+    assert (tmp_path / backend.LOG).is_file()
+
+
+def test_windows_start_reports_comfyui_dying(monkeypatch, config, tmp_path):
+    monkeypatch.setattr(backend, "WINDOWS", True)
+    config["root"] = str(tmp_path)
+    monkeypatch.setattr(backend, "online", lambda _config: False)
+    monkeypatch.setattr(backend.subject, "comfy_python", lambda _root: "python.exe")
+    for name in ("CREATE_NEW_PROCESS_GROUP", "CREATE_NO_WINDOW", "CREATE_BREAKAWAY_FROM_JOB"):
+        monkeypatch.setattr(backend.subprocess, name, 1, raising=False)
+
+    def popen(_command, stdout, **_options):
+        stdout.write(b"ModuleNotFoundError: No module named 'torch'")
+        return SimpleNamespace(poll=lambda: 1)
+
+    monkeypatch.setattr(backend.subprocess, "Popen", popen)
+    with pytest.raises(RuntimeError, match="torch"):
+        backend.control("start", config=config)
+
+
+@pytest.mark.parametrize("command,killed", [("python.exe main.py --port 8191", True), ("nginx.exe", False)])
+def test_windows_stop_kills_only_comfyui_on_the_port(monkeypatch, config, command, killed):
+    monkeypatch.setattr(backend, "WINDOWS", True)
+    monkeypatch.setattr(backend, "online", MagicMock(side_effect=[True, False]))
+    monkeypatch.setattr(backend.pipeline, "_require_comfy_idle", lambda _config: None)
+    monkeypatch.setattr(backend, "_listener", lambda port: (4242, command) if port == 8191 else None)
+    monkeypatch.setattr(backend.subprocess, "CREATE_NO_WINDOW", 1, raising=False)
+    run = MagicMock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(backend.subprocess, "run", run)
+    if killed:
+        assert backend.control("stop", config=config) == 0
+        assert run.call_args.args[0] == ["taskkill", "/PID", "4242", "/T", "/F"]
+    else:
+        with pytest.raises(RuntimeError, match="not ComfyUI"):
+            backend.control("stop", config=config)
+        run.assert_not_called()

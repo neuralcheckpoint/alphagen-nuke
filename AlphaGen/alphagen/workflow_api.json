@@ -66,25 +66,13 @@
         0
       ],
       "latent_image": [
-        "9002:4528",
-        0
+        "9002:5012",
+        2
       ]
     },
     "class_type": "SamplerCustomAdvanced",
     "_meta": {
       "title": "SamplerCustomAdvanced"
-    }
-  },
-  "5516:4845": {
-    "inputs": {
-      "av_latent": [
-        "5516:4829",
-        0
-      ]
-    },
-    "class_type": "LTXVSeparateAVLatent",
-    "_meta": {
-      "title": "Separate AV Latent"
     }
   },
   "5516:5000": {
@@ -98,7 +86,7 @@
         1
       ],
       "latent": [
-        "5516:4845",
+        "5516:4829",
         0
       ]
     },
@@ -110,16 +98,14 @@
   "4852": {
     "inputs": {
       "filename_prefix": "",
-      "format": "auto",
-      "video": [
-        "5518:4849",
+      "images": [
+        "5518:5538",
         0
-      ],
-      "format.codec": "auto"
+      ]
     },
-    "class_type": "SaveVideo",
+    "class_type": "SaveImage",
     "_meta": {
-      "title": "Save Video"
+      "title": "Save Image"
     }
   },
   "5001": {
@@ -175,22 +161,6 @@
     "class_type": "LTXVConditioning",
     "_meta": {
       "title": "LTXVConditioning"
-    }
-  },
-  "9002:4528": {
-    "inputs": {
-      "video_latent": [
-        "9002:5012",
-        2
-      ],
-      "audio_latent": [
-        "9002:9008",
-        2
-      ]
-    },
-    "class_type": "LTXVConcatAVLatent",
-    "_meta": {
-      "title": "Concat AV Latent"
     }
   },
   "9002:3059": {
@@ -272,42 +242,6 @@
       "title": "LTXVConditioning"
     }
   },
-  "9002:9007": {
-    "inputs": {
-      "audio": [
-        "5548:9006",
-        1
-      ],
-      "vae": [
-        "5004:5600",
-        0
-      ]
-    },
-    "class_type": "VAEEncodeAudio",
-    "_meta": {
-      "title": "VAE Encode Audio"
-    }
-  },
-  "9002:9008": {
-    "inputs": {
-      "positive": [
-        "9002:9005",
-        0
-      ],
-      "negative": [
-        "9002:9005",
-        1
-      ],
-      "audio_latent": [
-        "9002:9007",
-        0
-      ]
-    },
-    "class_type": "LTXVSetAudioRefTokens",
-    "_meta": {
-      "title": "freeze the source audio"
-    }
-  },
   "5548:5029": {
     "inputs": {
       "image": [
@@ -347,45 +281,6 @@
       "title": "Resize Image/Mask"
     }
   },
-  "5518:4848": {
-    "inputs": {
-      "samples": [
-        "5516:4845",
-        1
-      ],
-      "audio_vae": [
-        "5004:5600",
-        0
-      ]
-    },
-    "class_type": "LTXVAudioVAEDecode",
-    "_meta": {
-      "title": "LTXV Audio VAE Decode"
-    }
-  },
-  "5518:4849": {
-    "inputs": {
-      "bit_depth": 8,
-      "color_space": "sRGB",
-      "codec": "none",
-      "images": [
-        "5518:5538",
-        0
-      ],
-      "fps": [
-        "5548:9006",
-        2
-      ],
-      "audio": [
-        "5518:4848",
-        0
-      ]
-    },
-    "class_type": "CreateVideo",
-    "_meta": {
-      "title": "Create Video"
-    }
-  },
   "5518:5538": {
     "inputs": {
       "tile_size": 512,
@@ -404,15 +299,6 @@
     "class_type": "VAEDecodeTiled",
     "_meta": {
       "title": "VAE Decode (Tiled)"
-    }
-  },
-  "5004:5600": {
-    "inputs": {
-      "vae_name": "ltx-2.5-audio-vae-bf16.safetensors"
-    },
-    "class_type": "VAELoader",
-    "_meta": {
-      "title": "Load VAE - Audio"
     }
   },
   "5004:5601": {

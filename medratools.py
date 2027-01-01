@@ -28,25 +28,20 @@ sys.path.insert(0, str(AITOOLS))
 from aitools_engine.i18n import tr  # noqa: E402  (standard library only)
 
 # Backend pinned to the versions Alpha Gen was validated with.
-COMFYUI = ("comfyanonymous/ComfyUI", "20ca544ee0436721d8eb5f544665e490609f72c8")
-LTXVIDEO = ("Lightricks/ComfyUI-LTXVideo", "dfb2786749af36f200ea023388dc729a3e106b42")
+COMFYUI = ("comfyanonymous/ComfyUI", "d17e3b67206f516a278a7b4b22bd312cdb0ec2ca")
+LTXVIDEO = ("Lightricks/ComfyUI-LTXVideo", "ced6bad92b82f90028e1e1fd5a37527302550fc5")
 TORCH = ["torch==2.14.0", "torchvision==0.29.0", "torchaudio==2.11.0"]
 TORCH_INDEX = "https://download.pytorch.org/whl/cu130"
 # kornia 0.8.3 dropped the pyramid `pad` that ComfyUI-LTXVideo at LTXVIDEO imports.
 KORNIA = "kornia==0.8.2"
 HF = "huggingface_hub==1.32.0"
-SAM_TORCH_INDEX = "https://download.pytorch.org/whl/cu128"
-SAM_CHECKPOINTS = [
-    (
-        "sam2.1_hiera_large.pt", 898083611,
-        "2647878d5dfa5098f2f8649825738a9345572bae2d4350a2468587ece47dd318",
-    ),
-    (
-        "sam2.1_hiera_base_plus.pt", 323606802,
-        "a2345aede8715ab1d5d31b4a509fb160c5a4af1970f199d9054ccfb746c004c5",
-    ),
-]
-SAM_CHECKPOINT_URL = "https://dl.fbaipublicfiles.com/segment_anything_2/092824/{}"
+# ComfyUI's own SAM 3.1 port (comfy/ldm/sam3, in COMFYUI above) with Comfy-Org's checkpoint.
+SAM = ("Comfy-Org/sam3.1", "7bb8374780a725b4353ed31f3a9395c9742b5621")
+SAM_CHECKPOINT = (
+    "checkpoints/sam3.1_multiplex_fp16.safetensors", 1745546848,
+    "9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03",
+)
+SAM_URL = "https://huggingface.co/{}/resolve/{}/{}"
 
 LTX = ("Lightricks/LTX-2.5", "2356ce76915d6c48d313d7e8b25900e1dd3abaa8")
 ALPHA = ("Lightricks/LTX-2.5-22b-IC-LoRA-Alpha-Gen", "6184df14b1b560bf9b6447d3ee126bd7e4a88513")
@@ -55,8 +50,10 @@ MODELS = [
     (LTX, "diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors", "models", 21504034224),
     (LTX, "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", "models", 15372969374),
     (LTX, "vae/ltx-2.5-video-vae-bf16.safetensors", "models", 1472223346),
-    (LTX, "vae/ltx-2.5-audio-vae-bf16.safetensors", "models", 364866540),
     (ALPHA, "ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors", "models/loras", 1308787472),
+]
+DEV_MODELS = [
+    (LTX, "diffusion_models/ltx-2.5-22b-dev-transformer-comfy-int8-convrot.safetensors", "models", None),
 ]
 LICENSE = "https://github.com/Lightricks/LTX-2/blob/main/LICENSE-2_x"
 
@@ -81,13 +78,6 @@ def _settings():
     if SETTINGS.is_file():
         return json.loads(SETTINGS.read_text(encoding="utf-8"))
     return {}
-
-
-def _rototrack_root():
-    for root in (HERE / "RotoTrack", HERE.parent / "RotoTrack"):
-        if (root / "rototrack").is_dir():
-            return root
-    sys.exit(tr("No RotoTrack engine found beside Medratools"))
 
 
 def _comfy_root():
@@ -167,18 +157,22 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def _download_sam_checkpoint(models, filename, expected_size, expected_sha256):
-    target = models / filename
+def sam(args):
+    root = _comfy_root()
+    if not (root / "comfy" / "ldm" / "sam3" / "tracker.py").is_file():
+        sys.exit(tr("This ComfyUI has no SAM 3.1 support; update it to 0.38 or newer: {}", root))
+    path, expected_size, expected_sha256 = SAM_CHECKPOINT
+    target = root / "models" / path
     if target.is_file() and target.stat().st_size == expected_size and _sha256(target) == expected_sha256:
-        print(tr("SAM 2.1 checkpoint already verified:"), target)
+        print(tr("SAM 3.1 checkpoint already verified:"), target)
         return
 
-    models.mkdir(parents=True, exist_ok=True)
+    target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.name + ".partial")
     digest = hashlib.sha256()
     received = 0
-    url = SAM_CHECKPOINT_URL.format(filename)
-    print(tr("Downloading the official Apache-2.0 SAM 2.1 checkpoint:"), url, flush=True)
+    url = SAM_URL.format(SAM[0], SAM[1], path)
+    print(tr("Downloading the SAM 3.1 checkpoint:"), url, flush=True)
     try:
         with urlopen(url, timeout=60) as response, open(partial, "wb") as handle:
             while True:
@@ -191,7 +185,7 @@ def _download_sam_checkpoint(models, filename, expected_size, expected_sha256):
             handle.flush()
             os.fsync(handle.fileno())
         if received != expected_size or digest.hexdigest() != expected_sha256:
-            raise ValueError(tr("SAM 2.1 checkpoint integrity check failed for {}", filename))
+            raise ValueError(tr("SAM 3.1 checkpoint integrity check failed for {}", path))
         os.replace(partial, target)
     except Exception:
         try:
@@ -199,29 +193,7 @@ def _download_sam_checkpoint(models, filename, expected_size, expected_sha256):
         except OSError:
             pass
         raise
-    print(tr("Verified SAM 2.1 checkpoint:"), target, received, "bytes", digest.hexdigest())
-
-
-def sam(args):
-    root = _rototrack_root()
-    config = root / "vendor" / "sam2" / "sam2" / "configs" / "sam2.1" / "sam2.1_hiera_l.yaml"
-    if not config.is_file():
-        sys.exit(tr("SAM 2.1 source/config files are missing from {}; reinstall the package", root))
-
-    python = _python(root / ".venv")
-    if python.is_file():
-        print(tr("Reusing the existing SAM environment at"), python.parent.parent)
-    else:
-        uv = _uv()
-        _run(uv, "venv", "--python", "3.12", root / ".venv")
-        _run(uv, "pip", "install", "--python", python, "--index-url", SAM_TORCH_INDEX,
-             "torch", "torchvision")
-        _run(uv, "pip", "install", "--python", python, "-r", root / "requirements.txt", AITOOLS)
-
-    models = root / "models"
-    for filename, size, sha256 in SAM_CHECKPOINTS:
-        _download_sam_checkpoint(models, filename, size, sha256)
-    print(tr("SAM 2.1 subject selection is ready in the separate GPU environment at"), root)
+    print(tr("Verified SAM 3.1 checkpoint:"), target, received, "bytes", digest.hexdigest())
 
 
 def backend(args):
@@ -243,10 +215,11 @@ def backend(args):
 def models(args):
     root = _comfy_root()
     hf = [_uv(), "tool", "run", "--from", HF, "hf"]
+    wanted = list(MODELS) + (list(DEV_MODELS) if getattr(args, "dev", False) else [])
     missing = {}
-    for repo, path, folder, size in MODELS:
+    for repo, path, folder, size in wanted:
         target = root / folder / path
-        if not target.is_file() or target.stat().st_size != size:
+        if not target.is_file() or (size is not None and target.stat().st_size != size) or target.stat().st_size == 0:
             missing.setdefault((repo, folder), []).append(path)
     if not missing:
         print(tr("All Alpha Gen models are in"), root / "models")
@@ -272,10 +245,11 @@ def main():
     setup = commands.add_parser("install", help="engine, ComfyUI backend and Nuke menu")
     setup.add_argument("--comfyui", help="existing ComfyUI folder to reuse, or where to install it")
     setup.add_argument("--port", type=int, default=8188)
-    commands.add_parser("models", help="download the LTX-2.5 weights (~40 GB) from Hugging Face")
+    dl = commands.add_parser("models", help="download the LTX-2.5 weights (~40 GB) from Hugging Face")
+    dl.add_argument("--dev", action="store_true", help="also download the optional 15-step LTX-2.5 Dev transformer (~21 GB)")
     commands.add_parser("backend", help="start ComfyUI for Alpha Gen")
     commands.add_parser("check", help="verify models, backend and nodes (backend must be running)")
-    commands.add_parser("sam", help=tr("install the optional SAM 2.1 subject-selection environment and weights"))
+    commands.add_parser("sam", help=tr("download the optional SAM 3.1 checkpoint for Subject points and Analyze people (~1.7 GB)"))
     args = parser.parse_args()
     return {
         "install": install, "models": models, "backend": backend, "check": check, "sam": sam,

@@ -24,7 +24,9 @@ RESOLUTIONS = [
 ]
 OUTPUTS = ["alpha", "Alpha Gen layer"]
 SOURCES = ["Auto", "Render input"]
-QUALITY_PROFILES = ["Manual", "Economy (544)", "Quality (768)"]
+QUALITY_PROFILES = ["Manual", "Economy (544)", "Quality (768)", "Best (768 Dev)"]
+MODEL_VARIANTS = ["distilled", "dev"]
+SEAM_MODES = ["overlap", "pinned"]
 SUBJECT_POINT = re.compile(r"^subject_point_(\d+)$")
 MAX_POINTS = 8
 
@@ -64,16 +66,26 @@ def create():
 
 def _build_internals(group):
     layer = output_layer(group)
+    nuke.tcl("add_layer {fg fg.red fg.green fg.blue}")
     with group:
         source = nuke.nodes.Input(name="Source")
         cache = aitools_nuke.add_cache_read()
         # Before Compute the cache is black without the layer; keep the output valid so the preview shows.
         cache = nuke.nodes.AddChannels(name="CacheLayer", inputs=[cache], channels=layer)
+        cache = nuke.nodes.AddChannels(name="CacheFG", inputs=[cache], channels="fg")
         into_alpha = nuke.nodes.Copy(name="CopyAlpha", inputs=[source, cache])
         into_alpha["from0"].setValue(layer)
         into_alpha["to0"].setValue("rgba.alpha")
         into_alpha["disable"].setExpression("parent.output != 0")
-        into_layer = nuke.nodes.Copy(name="CopyLayer", inputs=[into_alpha, cache])
+        into_fg = nuke.nodes.Copy(name="CopyFG", inputs=[into_alpha, cache])
+        into_fg["from0"].setValue("fg.red")
+        into_fg["to0"].setValue("rgba.red")
+        into_fg["from1"].setValue("fg.green")
+        into_fg["to1"].setValue("rgba.green")
+        into_fg["from2"].setValue("fg.blue")
+        into_fg["to2"].setValue("rgba.blue")
+        into_fg["disable"].setExpression("!parent.clean_edges || parent.output != 0")
+        into_layer = nuke.nodes.Copy(name="CopyLayer", inputs=[into_fg, cache])
         into_layer["from0"].setValue(layer)
         into_layer["to0"].setValue(layer)
         into_layer["disable"].setExpression("parent.output != 1")
@@ -333,7 +345,7 @@ def subject_knob_changed(node, knob):
         return
     if knob.name() == "quality_profile":
         manual = int(knob.getValue()) == 0
-        for name in ("resolution", "low_vram"):
+        for name in ("resolution", "low_vram", "model_variant"):
             if name in node.knobs():
                 node[name].setEnabled(manual)
         return
@@ -406,11 +418,17 @@ def _add_knobs(group):
     output = nuke.Enumeration_Knob("output", tr("output"), OUTPUTS)
     output.setTooltip(tr("Put the generated matte in rgba.alpha or in a node-specific layer."))
     group.addKnob(output)
+    clean_edges = nuke.Boolean_Knob("clean_edges", tr("clean edge colour"))
+    clean_edges.setTooltip(tr(
+        "Estimate clean foreground colour on semi-transparent edges (fg.red/green/blue) "
+        "and apply it to RGB when output is alpha. Leaves the solid interior untouched."
+    ))
+    group.addKnob(clean_edges)
 
     _section(group, "divider_subjects", tr("Subjects"))
     group.addKnob(nuke.Text_Knob("subjects_label", "", tr(
         "Without points Alpha Gen picks the subject itself.<br>"
-        "To choose: Analyze people once (~15 s), then drag a point onto each person to keep. "
+        "To choose: Analyze people once (~1 min), then drag a point onto each person to keep. "
         "Tick exclude to drop one.<br>"
         "A point off the people (a prop, someone missed) is a SAM click: check it with Preview selection (red)."
     )))
@@ -465,6 +483,12 @@ def _add_knobs(group):
     reset.clearFlag(nuke.STARTLINE)
     reset.setTooltip(tr("Remove all points; Alpha Gen returns to automatic subject selection."))
     group.addKnob(reset)
+    focus_subject = nuke.Boolean_Knob("focus_subject", tr("focus on subject"))
+    focus_subject.setFlag(nuke.STARTLINE)
+    focus_subject.setTooltip(tr(
+        "Crop LTX processing to the selected subject's bounding box so smaller subjects get more detail."
+    ))
+    group.addKnob(focus_subject)
     # shortcut: fixed pool of points; raise MAX_POINTS if a shot needs more clicks.
     for number in range(1, MAX_POINTS + 1):
         _add_subject_knobs(group, number)
@@ -487,6 +511,16 @@ def _add_knobs(group):
         "Small tiles can change matte edges; the unchecked 24 GB path keeps the original decode."
     ))
     group.addKnob(low_vram)
+    model_variant = nuke.Enumeration_Knob("model_variant", tr("model variant"), MODEL_VARIANTS)
+    model_variant.setTooltip(tr(
+        "distilled: fast 8-step model (default). dev: 15-step model for finer edges (requires medratools models --dev)."
+    ))
+    group.addKnob(model_variant)
+    seam_mode = nuke.Enumeration_Knob("seam_mode", tr("seam mode"), SEAM_MODES)
+    seam_mode.setTooltip(tr(
+        "overlap: 121-frame chunks with blended seams (default). pinned: 81-frame chunks pinning the first frame to the previous chunk."
+    ))
+    group.addKnob(seam_mode)
     group.addKnob(nuke.Int_Knob("seed", "seed"))
     group["seed"].setValue(1234)
     group["seed"].setTooltip(tr("Fixed seed keeps recomputes reproducible."))
@@ -500,7 +534,7 @@ def _add_knobs(group):
     _section(group, "about", tr("About"), closed=True)
     group.addKnob(nuke.Text_Knob("info", "", tr(
         "LTX-2.5 Alpha Gen matte; apply it as the alpha of the original plate.<br>"
-        "Subject points need the optional SAM 2.1 setup (~1.2 GB, separate CUDA environment). "
+        "Subject points and Analyze people use ComfyUI's SAM 3.1 (models/checkpoints/sam3.1_multiplex_fp16.safetensors). "
         "The SAM mask only crops the matte; it cannot recover a missed subject.<br>"
         "Long shots run in overlapping chunks of up to 121 frames with blended boundaries."
     )))
@@ -540,10 +574,30 @@ def processing_settings(node):
     profile = int(node["quality_profile"].getValue()) if "quality_profile" in node.knobs() else 0
     if profile == 1:
         return 544, True
-    if profile == 2:
+    if profile in (2, 3):
         return 768, False
     return (RESOLUTIONS[int(node["resolution"].getValue())][1],
             bool(node["low_vram"].value()) if "low_vram" in node.knobs() else False)
+
+
+def model_settings(node):
+    knobs = node.knobs()
+    profile = int(node["quality_profile"].getValue()) if "quality_profile" in knobs else 0
+    if profile == 3:
+        variant = "dev"
+    elif profile in (1, 2):
+        variant = "distilled"
+    elif "model_variant" in knobs:
+        idx = int(node["model_variant"].getValue())
+        variant = MODEL_VARIANTS[idx] if 0 <= idx < len(MODEL_VARIANTS) else "distilled"
+    else:
+        variant = "distilled"
+    if "seam_mode" in knobs:
+        idx = int(node["seam_mode"].getValue())
+        seam = SEAM_MODES[idx] if 0 <= idx < len(SEAM_MODES) else "overlap"
+    else:
+        seam = "overlap"
+    return variant, seam
 
 
 def upgrade_quality_nodes():
@@ -597,12 +651,13 @@ def _engine(node):
     if python is None:
         return None
     try:
-        result = subprocess.run(
-            [python, "-m", "alphagen", "--check"],
-            cwd=PROJECT_ROOT, env=aitools_nuke.engine_env(),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            universal_newlines=True, timeout=75,
-        )
+        with aitools_nuke.engine_dll_search():
+            result = subprocess.run(
+                [python, "-m", "alphagen", "--check"],
+                cwd=PROJECT_ROOT, env=aitools_nuke.engine_env(),
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                universal_newlines=True, timeout=75,
+            )
     except Exception as exc:
         nuke.message(tr("{}: runtime check failed: {}", TITLE, exc))
         return None
@@ -615,6 +670,8 @@ def _engine(node):
 def build_command(
     python, input_pattern, output_pattern, first, last, fps, resolution, seed, layer,
     force=False, subjects=None, low_vram=False, id_map=None,
+    model_variant="distilled", seam_mode="overlap",
+    focus_subject=False, clean_edges=False,
 ):
     command = [
         python, "-m", "alphagen",
@@ -634,6 +691,14 @@ def build_command(
         command.extend(["--id-map", id_map["pattern"], "--ids", ",".join(str(i) for i in id_map["ids"])])
     if low_vram:
         command.append("--low-vram")
+    if model_variant and model_variant != "distilled":
+        command.extend(["--model-variant", model_variant])
+    if seam_mode and seam_mode != "overlap":
+        command.extend(["--seam-mode", seam_mode])
+    if focus_subject:
+        command.append("--focus-subject")
+    if clean_edges:
+        command.append("--clean-edges")
     if force:
         command.append("--force")
     return command
@@ -861,12 +926,20 @@ def compute(node, force=False, wait=False):
     if cache_layer is not None:
         cache_layer["channels"].setValue(layer)
     resolution, low_vram = processing_settings(node)
+    model_variant, seam_mode = model_settings(node)
+    knobs = node.knobs()
+    focus_subject = bool(node["focus_subject"].value()) if "focus_subject" in knobs else False
+    clean_edges = bool(node["clean_edges"].value()) if "clean_edges" in knobs else False
     command = build_command(
         python, input_pattern, cache_pattern, first, last,
         float(nuke.root()["fps"].value()), resolution,
         int(node["seed"].value()), layer, force or rendered, subjects=subjects,
         low_vram=low_vram,
         id_map=id_map,
+        model_variant=model_variant,
+        seam_mode=seam_mode,
+        focus_subject=focus_subject,
+        clean_edges=clean_edges,
     )
     job = aitools_nuke.EngineJob(
         node, command, PROJECT_ROOT, TITLE, verb=tr("matting"),

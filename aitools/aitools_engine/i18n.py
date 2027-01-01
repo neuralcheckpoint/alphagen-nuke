@@ -28,19 +28,19 @@ PT = {
     "Advanced": "Avançado",
     "About": "Sobre",
     "Without points Alpha Gen picks the subject itself.<br>"
-    "To choose: Analyze people once (~15 s), then drag a point onto each person to keep. "
+    "To choose: Analyze people once (~1 min), then drag a point onto each person to keep. "
     "Tick exclude to drop one.<br>"
     "A point off the people (a prop, someone missed) is a SAM click: check it with Preview selection (red).":
         "Sem pontos, o Alpha Gen escolhe o sujeito sozinho.<br>"
-        "Para escolher: Analisar pessoas uma vez (~15 s) e arraste um ponto sobre cada pessoa a manter. "
+        "Para escolher: Analisar pessoas uma vez (~1 min) e arraste um ponto sobre cada pessoa a manter. "
         "Marque excluir para tirar uma.<br>"
         "Um ponto fora das pessoas (um objeto, alguém não encontrado) é um clique do SAM: confira com Prévia da seleção (vermelho).",
     "LTX-2.5 Alpha Gen matte; apply it as the alpha of the original plate.<br>"
-    "Subject points need the optional SAM 2.1 setup (~1.2 GB, separate CUDA environment). "
+    "Subject points and Analyze people use ComfyUI's SAM 3.1 (models/checkpoints/sam3.1_multiplex_fp16.safetensors). "
     "The SAM mask only crops the matte; it cannot recover a missed subject.<br>"
     "Long shots run in overlapping chunks of up to 121 frames with blended boundaries.":
         "Matte do LTX-2.5 Alpha Gen; use-o como alpha do plate original.<br>"
-        "Os pontos de sujeito precisam da instalação opcional do SAM 2.1 (~1,2 GB, ambiente CUDA separado). "
+        "Os pontos de sujeito e Analisar pessoas usam o SAM 3.1 do ComfyUI (models/checkpoints/sam3.1_multiplex_fp16.safetensors). "
         "A máscara do SAM só recorta o matte; não recupera um sujeito perdido.<br>"
         "Planos longos rodam em blocos sobrepostos de até 121 quadros, com transições mescladas.",
     "output": "saída",
@@ -109,8 +109,6 @@ PT = {
     "only track the SAM selection into --output (subject.alpha), without Alpha Gen":
         "só rastreia a seleção do SAM em --output (subject.alpha), sem o Alpha Gen",
     "--subjects-json must be a JSON list": "--subjects-json precisa ser uma lista JSON",
-    "Seed SAM 2.1 with a subject point in plate pixels; repeat for more subjects.":
-        "Inicia o SAM 2.1 com um ponto do sujeito em pixels da plate; repita para incluir outros.",
     "Put the generated matte in rgba.alpha or in a node-specific layer.":
         "Coloca o matte gerado em rgba.alpha ou numa camada própria do nó.",
     "Short edge used by Alpha Gen. 544 is the safe starting point on a 24 GB GPU; "
@@ -176,11 +174,14 @@ PT = {
     "--subject expects an integer FRAME and numeric X Y coordinates":
         "--subject espera um FRAME inteiro e coordenadas X Y numéricas",
     "--subject X and Y must be finite numbers": "--subject X e Y precisam ser números finitos",
-    "ComfyUI returned an invalid queue status; refusing to start SAM 2.1":
-        "O ComfyUI retornou um estado de fila inválido; o SAM 2.1 não será iniciado",
+    "ComfyUI returned an invalid queue status; refusing to start SAM 3.1":
+        "O ComfyUI retornou um estado de fila inválido; o SAM 3.1 não será iniciado",
+    "tracking selected subjects with SAM 3.1": "rastreando os sujeitos selecionados com o SAM 3.1",
+    "finding and tracking people with SAM 3.1": "achando e rastreando pessoas com o SAM 3.1",
+    "Seed SAM 3.1 with a subject point in plate pixels; repeat for more subjects.":
+        "Inicia o SAM 3.1 com um ponto do sujeito em pixels da plate; repita para incluir outros.",
     "ComfyUI became busy; Alpha Gen stopped before starting another GPU stage":
         "O ComfyUI ficou ocupado; o Alpha Gen parou antes de iniciar outra etapa de GPU",
-    "tracking selected subjects with SAM 2.1": "rastreando os sujeitos selecionados com o SAM 2.1",
     "Alpha Gen workflow not found: {}": "Workflow do Alpha Gen não encontrado: {}",
     "Model files are missing (run the Medratools model download):\n{}":
         "Faltam arquivos de modelo (rode o download de modelos do Medratools):\n{}",
@@ -225,20 +226,15 @@ PT = {
         "Os pesos do LTX-2.5 seguem a LTX-2 Community License:",
     "Accept the terms with your Hugging Face account first:":
         "Aceite os termos com a sua conta do Hugging Face primeiro:",
-    "install the optional SAM 2.1 subject-selection environment and weights":
-        "instala o ambiente separado do SAM 2.1 e os pesos opcionais para escolher sujeitos",
-    "No RotoTrack engine found beside Medratools": "Motor do RotoTrack não encontrado ao lado do Medratools",
-    "SAM 2.1 source/config files are missing from {}; reinstall the package":
-        "Os arquivos de código/configuração do SAM 2.1 não estão em {}; reinstale o pacote",
-    "Reusing the existing SAM environment at": "Reutilizando o ambiente SAM existente em",
-    "SAM 2.1 checkpoint already verified:": "Checkpoint do SAM 2.1 já verificado:",
-    "Downloading the official Apache-2.0 SAM 2.1 checkpoint:":
-        "Baixando o checkpoint oficial Apache-2.0 do SAM 2.1:",
-    "SAM 2.1 checkpoint integrity check failed for {}":
-        "A verificação de integridade do checkpoint SAM 2.1 falhou para {}",
-    "Verified SAM 2.1 checkpoint:": "Checkpoint SAM 2.1 verificado:",
-    "SAM 2.1 subject selection is ready in the separate GPU environment at":
-        "A seleção de sujeitos com SAM 2.1 está pronta no ambiente separado de GPU em",
+    "download the optional SAM 3.1 checkpoint for Subject points and Analyze people (~1.7 GB)":
+        "baixa o checkpoint opcional do SAM 3.1 para os pontos Subject e o Analisar pessoas (~1,7 GB)",
+    "This ComfyUI has no SAM 3.1 support; update it to 0.38 or newer: {}":
+        "Este ComfyUI não tem suporte ao SAM 3.1; atualize para a 0.38 ou mais nova: {}",
+    "SAM 3.1 checkpoint already verified:": "Checkpoint do SAM 3.1 já verificado:",
+    "Downloading the SAM 3.1 checkpoint:": "Baixando o checkpoint do SAM 3.1:",
+    "SAM 3.1 checkpoint integrity check failed for {}":
+        "A verificação de integridade do checkpoint SAM 3.1 falhou para {}",
+    "Verified SAM 3.1 checkpoint:": "Checkpoint SAM 3.1 verificado:",
     # Alpha Gen person map
     "No point: Alpha Gen picks the subject itself.<br>"
     "1. Analyze people (once, ~15 s): finds and tracks everyone on this frame; they show faintly.<br>"
@@ -279,15 +275,18 @@ PT = {
         "Instale comfy-cli para controlar o backend pelo Nuke",
     "Backend did not reach the requested state; check comfy logs":
         "O backend não atingiu o estado solicitado; confira comfy logs",
+    "ComfyUI's Python environment not found next to {}":
+        "Ambiente Python do ComfyUI não encontrado junto de {}",
+    "The process on port {} is not ComfyUI; stop it yourself: {}":
+        "O processo na porta {} não é o ComfyUI; encerre-o você mesmo: {}",
+    "ComfyUI exited while starting:\n{}":
+        "O ComfyUI fechou durante a inicialização:\n{}",
     "The backend port is occupied by an unexpected HTTP service":
         "A porta do backend está ocupada por um serviço HTTP inesperado",
     "{}: no subject is selected; add an include point or reset points for automatic selection.":
         "{}: nenhum sujeito selecionado; adicione um ponto de inclusão ou limpe os pontos para seleção automática.",
     "The person map does not cover {}-{}; press Analyze people again":
         "O mapa de pessoas não cobre {}-{}; clique em Analisar pessoas de novo",
-    "Person detection needs ComfyUI's YOLOv10 and ViTPose models in models/detection":
-        "A detecção de pessoas precisa dos modelos YOLOv10 e ViTPose do ComfyUI em models/detection",
-    "finding and tracking people with SAM 2.1": "achando e rastreando pessoas com o SAM 2.1",
     "track every person found on FRAME into --output (subjects.id map), without Alpha Gen":
         "rastreia cada pessoa achada em FRAME para --output (mapa subjects.id), sem o Alpha Gen",
     "person map EXR pattern written by --analyze-subjects":
@@ -295,6 +294,29 @@ PT = {
     "comma-separated people of --id-map to keep, e.g. 1,3":
         "pessoas do --id-map a manter, separadas por vírgula, ex.: 1,3",
     "--ids expects comma-separated integers": "--ids espera inteiros separados por vírgula",
+    # Alpha Gen V2
+    "clean edge colour": "limpar cor da borda",
+    "Estimate clean foreground colour on semi-transparent edges (fg.red/green/blue) "
+    "and apply it to RGB when output is alpha. Leaves the solid interior untouched.":
+        "Estima a cor limpa do primeiro plano em bordas semitransparentes (fg.red/green/blue) "
+        "e aplica no RGB quando a saída é alpha. Mantém o interior sólido intacto.",
+    "focus on subject": "focar no sujeito",
+    "Crop LTX processing to the selected subject's bounding box so smaller subjects get more detail.":
+        "Recorta o processamento do LTX na caixa do sujeito selecionado para dar mais detalhe a sujeitos pequenos.",
+    "model variant": "variante do modelo",
+    "distilled: fast 8-step model (default). dev: 15-step model for finer edges (requires medratools models --dev).":
+        "distilled: modelo rápido de 8 passos (padrão). dev: modelo de 15 passos para bordas mais finas (requer medratools models --dev).",
+    "seam mode": "modo de emenda",
+    "overlap: 121-frame chunks with blended seams (default). pinned: 81-frame chunks pinning the first frame to the previous chunk.":
+        "overlap: blocos de 121 quadros com emendas mescladas (padrão). pinned: blocos de 81 quadros fixando o primeiro quadro no bloco anterior.",
+    "LTX-2.5 transformer variant: distilled (8 steps, default) or dev (15 steps)":
+        "variante do transformer LTX-2.5: distilled (8 passos, padrão) ou dev (15 passos)",
+    "chunk boundary mode: overlap (121f blended) or pinned (81f first-frame pinned)":
+        "modo de emenda entre blocos: overlap (121q mesclado) ou pinned (81q com primeiro quadro fixado)",
+    "crop LTX processing to the selected subject bounding box for higher effective resolution":
+        "recorta o processamento do LTX na caixa do sujeito selecionado para maior resolução efetiva",
+    "write clean foreground edge colour (fg.red/green/blue) alongside the alpha":
+        "grava cor limpa de borda do primeiro plano (fg.red/green/blue) junto com o alpha",
 }
 
 _CATALOG = PT if language() == "pt" else {}
